@@ -81,11 +81,37 @@ wrapper() {
 
 	cat >"$T"/kex <<-"EOF"
 		#!/bin/sh
+		exec 3<&0
 		printf "%s\n" "$@" | nc -NU "$KEX_SOCK" | while IFS=' ' read -r what line; do
 			case "$what" in
 			STDOUT) echo "$line" ;;
 			STDERR) echo "$line" >&2 ;;
-			EXIT) exit "$line" ;;
+			FILE)
+				filetmp=$(mktemp)
+				file="${line#* }"
+				file="$(basename "$file")"
+				sum="${line%% *} $filetmp"
+				;;
+			CHUNK)
+				if [ -z "$filetmp" ]; then
+					echo "ERROR: protocol error" >&2
+					exit 1
+				fi
+				echo "$line" | base64 -d >> "$filetmp"
+				;;
+			EXIT)
+				if [ -n "$filetmp" ]; then
+					if echo "$sum" | sha1sum -c --quiet; then
+						mv -i "$filetmp" "$file" <&3
+					else
+						rm -f "$filetmp"
+						echo "ERROR: file corrupted" >&2
+						exit 1
+					fi
+					rm -f "$filetmp"
+				fi
+				exit "$line"
+				;;
 			esac
 		done
 	EOF
@@ -150,6 +176,7 @@ request_usage() {
 	echo -e "\tkex open <url>"
 	echo -e "\tkex check|conninfo|channels"
 	echo -e "\tkex forward|cancel <ssh forward args...>"
+	echo -e "\tkex get <local file>"
 }
 
 # Handle a single request on the local side
@@ -193,6 +220,15 @@ request() {
 	forward | cancel)
 		askpass "$*?" ssh_ctl "$@"
 		;;
+	get)
+		askpass "get local file $2?" || return 1
+		if [ -f "$2" ]; then
+			SEND_FILE="$2"
+		else
+			echo "could not find local file $2" >&2
+			return 1
+		fi
+		;;
 	*)
 		echo "kex: unknown command"
 		request_usage
@@ -213,14 +249,34 @@ askpass() {
 	"$@"
 }
 
+# Run "$@" wrapping its stdout/stderr output and exit status in packets suitable for the client.
+#
+# File transfers towards the clients are declared by exiting with status 0 and setting the global
+# variable SEND_FILE to the file path.
 forward_to_client() {
 	local status
+	SEND_FILE=""
 	if "$@" 2> >(sed -r 's/^/STDERR /') > >(sed -r 's/^/STDOUT /'); then
 		status=0
 	else
 		status=$?
 	fi
 	wait || true
+	if [ $status -ne 0 ]; then
+		echo EXIT $status
+		return
+	fi
+	if [ -n "$SEND_FILE" ]; then
+		local sum
+		if ! sum=$(sha1sum "$SEND_FILE" | cut -d' ' -f 1); then
+			echo "STDERR ERROR: could not validate file"
+			echo EXIT 1
+			return
+		fi
+		echo FILE "$sum" "$SEND_FILE"
+		base64 "$SEND_FILE" | sed -r 's/^/CHUNK /'
+		status=$?
+	fi
 	echo EXIT $status
 }
 
