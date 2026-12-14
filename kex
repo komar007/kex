@@ -118,7 +118,7 @@ wrapper() {
 	chmod +x "$T"/kex
 
 	# shellcheck disable=SC2068
-	PATH="$T:$PATH" KEX_SOCK="$KEX_SOCK" ${@:-${SHELL:-/bin/sh}}
+	PATH="$T:$PATH" KEX_SOCK="$KEX_SOCK" KEX="$T/kex" ${@:-${SHELL:-/bin/sh}}
 	E=$?
 
 	exit "$E"
@@ -280,9 +280,18 @@ forward_to_client() {
 	echo EXIT $status
 }
 
-if [[ -n "${__KEX_SSH_SOCK:-}" ]]; then
+if [ -n "${__KEX_TEST__:-}" ]; then
+	:
+elif [[ -n "${__KEX_SSH_SOCK:-}" ]]; then
 	mapfile -t args
 	forward_to_client request "${args[@]}"
-elif [ -z "${__KEX_TEST__:-}" ]; then
+elif [ -n "${KEX:-}" ]; then
+	if [ -x "$KEX" ] && [ -S "${KEX_SOCK:-}" ]; then
+		"$KEX" "$@"
+	else
+		echo "KEX set but connection is lost. Fall-through to kex companion failed. Unset KEX to use as client instead." >&2
+		exit 1
+	fi
+else
 	main "$@"
 fi
