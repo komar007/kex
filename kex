@@ -7,7 +7,12 @@ fi
 
 main() {
 	if ! command -v socat >/dev/null; then
-		echo "ERROR kex: socat not found" >&2
+		echo "ERROR kex: socat not found!" >&2
+		exit 1
+	fi
+
+	if [ "${ASKPASS:-1}" != 0 ] && ! command -v "${SSH_ASKPASS:-}" >/dev/null; then
+		echo "ERROR kex: \$ASKPASS not set to 0, but \$SSH_ASKPASS unusable!" >&2
 		exit 1
 	fi
 
@@ -240,8 +245,8 @@ request() {
 askpass() {
 	local description="kex: $1"
 	shift 1
-	if [ "$ASKPASS" != 0 ]; then
-		if ! "$SSH_ASKPASS" "$description"; then
+	if [ "${ASKPASS:-1}" != 0 ]; then
+		if ! "${SSH_ASKPASS:-false}" "$description"; then
 			echo "ERROR: authorization rejected"
 			return 1
 		fi
